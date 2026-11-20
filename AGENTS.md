@@ -1,6 +1,6 @@
 # OuroRender: agent instructions
 
-Render adapter with switchable looks and liquid glass (CORE-001). One crate, `ouro-render`, in its own repository; the hub places it under `libs/core/ouro-render`. Tier: public (coming soon), hub tier.
+Render adapter with switchable looks and liquid glass (CORE-001). One crate, `ouro-render`, in its own repository; the hub places it under `libs/core/render`. Tier: public (coming soon), hub tier.
 
 Full rules: OuroHub [AGENTS.md](https://github.com/Moins-Technologies-Inc/OuroHub/blob/main/AGENTS.md). When this file and the hub differ, the stricter rule wins. Owner decisions (E25, E96, E99 ...) are in the hub's `plans/OWNER-QUESTIONS.md`.
 
@@ -8,7 +8,7 @@ Full rules: OuroHub [AGENTS.md](https://github.com/Moins-Technologies-Inc/OuroHu
 
 ## Dependency direction
 
-This crate is public: it must never depend on, path-reference, import or link any private crate or repository (OuroShared crates, OuroPanel, OuroLive, OuroCRM, OuroAccounting, OuroMedic, OuroNexus). Private crates may depend on it (E99).
+This crate is public: it must never depend on, path-reference, import or link any private crate or repository (`libs/shared` crates, OuroPanel, OuroLive, OuroCRM, OuroAccounting, OuroMedic, OuroNexus). Private crates may depend on it (E99).
 
 ## Standards
 
