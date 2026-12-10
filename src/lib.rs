@@ -24,21 +24,3 @@ pub mod __private {
     pub use ouro_config;
     pub use serde;
 }
-
-/// Emit `$($item)*` when `ouro-render` is built with feature `schema`, or nothing otherwise.
-#[cfg(feature = "schema")]
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __if_schema {
-    ($($item:tt)*) => {
-        $($item)*
-    };
-}
-
-/// Emit nothing when `ouro-render` is built without feature `schema`.
-#[cfg(not(feature = "schema"))]
-#[doc(hidden)]
-#[macro_export]
-macro_rules! __if_schema {
-    ($($item:tt)*) => {};
-}

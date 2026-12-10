@@ -10,7 +10,7 @@ use std::collections::HashSet;
 /// Environment variables that override GPU, Vulkan loader, or iced backend selection.
 ///
 /// Each variable set by the user logs at `WARN`; variables listed in `OURO_GPU_LAUNCH`
-/// or present under a PID-matching `OURO_INIT_REEXEC=<pid>` log at `INFO`.
+/// or `VK_LOADER_LAYERS_DISABLE` under a PID-matching `OURO_INIT_REEXEC=<pid>` log at `INFO`.
 pub const WATCHED_ENV_VARS: &[&str] = &[
     "WGPU_POWER_PREF",
     "WGPU_BACKEND",
@@ -41,7 +41,7 @@ pub enum EnvOverrideSource {
     User,
     /// Listed in `OURO_GPU_LAUNCH=<generation>:<NAME>[,<NAME>...]` (logged at `INFO`).
     Launcher,
-    /// Present under a PID-matching `OURO_INIT_REEXEC=<pid>` from `main_init!` (logged at `INFO`).
+    /// `VK_LOADER_LAYERS_DISABLE` set under a PID-matching `OURO_INIT_REEXEC=<pid>` from `main_init!` (logged at `INFO`).
     InitReexec,
 }
 
@@ -125,7 +125,7 @@ where
         if lookup(var).is_some() {
             let source = if launcher_vars.contains(var) {
                 EnvOverrideSource::Launcher
-            } else if reexec_matches {
+            } else if reexec_matches && var == "VK_LOADER_LAYERS_DISABLE" {
                 EnvOverrideSource::InitReexec
             } else {
                 EnvOverrideSource::User

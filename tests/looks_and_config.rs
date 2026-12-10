@@ -332,6 +332,10 @@ relaunch = 5
             "[render.gpu.icd_select]\nintegrated = \"\"\n",
             "empty icd_select.integrated",
         ),
+        (
+            "[render.gpu.icd_select]\ndiscrete = \"\"\n",
+            "empty icd_select.discrete",
+        ),
     ];
 
     for (toml_str, label) in invalid_cases {
@@ -341,4 +345,75 @@ relaunch = 5
             "expected validation warning for invalid case: {label}"
         );
     }
+}
+
+#[test]
+fn register_looks_macro_is_hygienic_when_prelude_types_are_shadowed() {
+    mod shadowed {
+        #[allow(dead_code)]
+        struct Option;
+        #[allow(dead_code)]
+        struct Some;
+        #[allow(dead_code)]
+        struct None;
+        #[allow(dead_code)]
+        struct Result;
+
+        ouro_render::register_looks! {
+            /// Shadowed prelude look enum.
+            pub enum ShadowedLook {
+                /// Solid fallback.
+                Solid = "solid" => quads(solid::draw),
+            }
+        }
+    }
+
+    assert_eq!(
+        shadowed::ShadowedLook::from_name("solid"),
+        std::option::Option::Some(shadowed::ShadowedLook::Solid)
+    );
+    assert_eq!(
+        "solid"
+            .parse::<shadowed::ShadowedLook>()
+            .expect("parse shadowed look"),
+        shadowed::ShadowedLook::Solid
+    );
+}
+
+#[cfg(feature = "schema")]
+#[test]
+fn render_config_schema_json_form_model_and_retry_maximums() {
+    use ouro_config::__private::schemars::JsonSchema as _;
+
+    assert_eq!(LookId::schema_id(), "ouro_render::looks::LookId");
+
+    let registry = Registry::builder()
+        .with::<RenderConfig>()
+        .build()
+        .expect("build registry");
+    let doc = ouro_config::schema_json(&registry, Some(&["render"]));
+    assert_eq!(doc["$schema"], "http://json-schema.org/draft-07/schema#");
+
+    let retry_props = &doc["definitions"]["RenderRetryConfig"]["properties"];
+    assert_eq!(retry_props["device_request"]["maximum"], 5);
+    assert_eq!(retry_props["prewarm"]["maximum"], 5);
+    assert_eq!(retry_props["look_oom"]["maximum"], 10);
+
+    let gpu_retry_props = &doc["definitions"]["GpuRetryConfig"]["properties"];
+    assert_eq!(gpu_retry_props["other_gpu"]["maximum"], 3);
+    assert_eq!(gpu_retry_props["relaunch"]["maximum"], 5);
+
+    let root = temp_config_root("schema");
+    let opts = OpenOptions::user(
+        ouro_config::app_name!("render-schema"),
+        ConfigDirs::under(&root),
+    );
+    let (store, warnings) = Store::open(&opts, &registry).expect("open store");
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    let model = ouro_config::form_model(&store, "render").expect("form_model render");
+    assert!(
+        !model.fields.is_empty(),
+        "expected non-empty render form model"
+    );
+    drop(std::fs::remove_dir_all(&root));
 }

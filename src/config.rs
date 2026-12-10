@@ -7,6 +7,23 @@ use ouro_config::{EnumMap, FieldErrorKind};
 use ouro_theme::SurfaceRole;
 use serde::{Deserialize, Serialize};
 
+macro_rules! with_schema_derive {
+    ($(#[$meta:meta])* $vis:vis $kind:ident $name:ident $($rest:tt)*) => {
+        ouro_config::__if_schema_else! {
+            [
+                $(#[$meta])*
+                #[derive(ouro_config::__private::schemars::JsonSchema)]
+                #[schemars(crate = "ouro_config::__private::schemars")]
+                $vis $kind $name $($rest)*
+            ]
+            [
+                $(#[$meta])*
+                $vis $kind $name $($rest)*
+            ]
+        }
+    };
+}
+
 /// Data-only adapter power preference matching `wgpu::PowerPreference` without pulling `wgpu`.
 ///
 /// ```
@@ -61,29 +78,26 @@ impl PresentMode {
     }
 }
 
-/// Configured GPU adapter preference (`render.adapter`).
-///
-/// ```
-/// use ouro_render::config::{AdapterPreference, PowerPreference};
-///
-/// assert_eq!(AdapterPreference::default(), AdapterPreference::Discrete);
-/// assert_eq!(AdapterPreference::Auto.to_power_preference(), PowerPreference::None);
-/// ```
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(
-    feature = "schema",
-    derive(ouro_config::__private::schemars::JsonSchema),
-    schemars(crate = "ouro_config::__private::schemars")
-)]
-pub enum AdapterPreference {
-    /// Prefer the discrete GPU (default).
-    #[default]
-    Discrete,
-    /// Prefer the integrated GPU.
-    Integrated,
-    /// No preference; let the backend select.
-    Auto,
+with_schema_derive! {
+    /// Configured GPU adapter preference (`render.adapter`).
+    ///
+    /// ```
+    /// use ouro_render::config::{AdapterPreference, PowerPreference};
+    ///
+    /// assert_eq!(AdapterPreference::default(), AdapterPreference::Discrete);
+    /// assert_eq!(AdapterPreference::Auto.to_power_preference(), PowerPreference::None);
+    /// ```
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum AdapterPreference {
+        /// Prefer the discrete GPU (default).
+        #[default]
+        Discrete,
+        /// Prefer the integrated GPU.
+        Integrated,
+        /// No preference; let the backend select.
+        Auto,
+    }
 }
 
 impl AdapterPreference {
@@ -129,29 +143,26 @@ impl fmt::Display for AdapterPreference {
     }
 }
 
-/// Per-power-plan adapter choice (`render.adapter_by_plan.*`, `CORE-002`).
-///
-/// ```
-/// use ouro_render::config::{PlanAdapter, PowerPreference};
-///
-/// assert_eq!(
-///     PlanAdapter::Discrete.to_power_preference(),
-///     PowerPreference::HighPerformance
-/// );
-/// ```
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(
-    feature = "schema",
-    derive(ouro_config::__private::schemars::JsonSchema),
-    schemars(crate = "ouro_config::__private::schemars")
-)]
-pub enum PlanAdapter {
-    /// Use the discrete GPU.
-    #[default]
-    Discrete,
-    /// Use the integrated GPU.
-    Integrated,
+with_schema_derive! {
+    /// Per-power-plan adapter choice (`render.adapter_by_plan.*`, `CORE-002`).
+    ///
+    /// ```
+    /// use ouro_render::config::{PlanAdapter, PowerPreference};
+    ///
+    /// assert_eq!(
+    ///     PlanAdapter::Discrete.to_power_preference(),
+    ///     PowerPreference::HighPerformance
+    /// );
+    /// ```
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum PlanAdapter {
+        /// Use the discrete GPU.
+        #[default]
+        Discrete,
+        /// Use the integrated GPU.
+        Integrated,
+    }
 }
 
 impl PlanAdapter {
@@ -195,50 +206,44 @@ impl fmt::Display for PlanAdapter {
     }
 }
 
-/// GPU timestamp query mode (`render.gpu_timing`).
-///
-/// ```
-/// use ouro_render::config::GpuTimingMode;
-///
-/// assert_eq!(GpuTimingMode::default(), GpuTimingMode::Off);
-/// ```
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(
-    feature = "schema",
-    derive(ouro_config::__private::schemars::JsonSchema),
-    schemars(crate = "ouro_config::__private::schemars")
-)]
-pub enum GpuTimingMode {
-    /// Disabled (default).
-    #[default]
-    Off,
-    /// Sample 1 frame in 60.
-    Sampled,
-    /// Record GPU timestamps on every frame.
-    Always,
+with_schema_derive! {
+    /// GPU timestamp query mode (`render.gpu_timing`).
+    ///
+    /// ```
+    /// use ouro_render::config::GpuTimingMode;
+    ///
+    /// assert_eq!(GpuTimingMode::default(), GpuTimingMode::Off);
+    /// ```
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum GpuTimingMode {
+        /// Disabled (default).
+        #[default]
+        Off,
+        /// Sample 1 frame in 60.
+        Sampled,
+        /// Record GPU timestamps on every frame.
+        Always,
+    }
 }
 
-/// Policy for switching GPUs while a surface is visible (`render.switch_visible`, `CORE-002`).
-///
-/// ```
-/// use ouro_render::config::SwitchVisiblePolicy;
-///
-/// assert_eq!(SwitchVisiblePolicy::default(), SwitchVisiblePolicy::Defer);
-/// ```
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-#[cfg_attr(
-    feature = "schema",
-    derive(ouro_config::__private::schemars::JsonSchema),
-    schemars(crate = "ouro_config::__private::schemars")
-)]
-pub enum SwitchVisiblePolicy {
-    /// Wait until the surface is idle or closed (default).
-    #[default]
-    Defer,
-    /// Force a relaunch after `render.switch_defer_max_s`.
-    Relaunch,
+with_schema_derive! {
+    /// Policy for switching GPUs while a surface is visible (`render.switch_visible`, `CORE-002`).
+    ///
+    /// ```
+    /// use ouro_render::config::SwitchVisiblePolicy;
+    ///
+    /// assert_eq!(SwitchVisiblePolicy::default(), SwitchVisiblePolicy::Defer);
+    /// ```
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "snake_case")]
+    pub enum SwitchVisiblePolicy {
+        /// Wait until the surface is idle or closed (default).
+        #[default]
+        Defer,
+        /// Force a relaunch after `render.switch_defer_max_s`.
+        Relaunch,
+    }
 }
 
 ouro_config::non_secret_type!(
@@ -276,11 +281,11 @@ ouro_config::section_type! {
     /// ```
     pub struct RenderRetryConfig {
         /// Device request retries without optional features before exit 78 (`0..=5`).
-        device_request: u8 = 1;
+        device_request: u8 = 1, range = 0..=5;
         /// Pre-warm retries on open before marking the surface look failed (`0..=5`).
-        prewarm: u8 = 1;
+        prewarm: u8 = 1, range = 0..=5;
         /// Glass look retries after GPU out-of-memory before failing for the session (`0..=10`).
-        look_oom: u8 = 3;
+        look_oom: u8 = 3, range = 0..=10;
     }
 }
 
@@ -353,9 +358,9 @@ ouro_config::section_type! {
     /// ```
     pub struct GpuRetryConfig {
         /// Re-exec retries with the other GPU after `Report(Failed)` (`0..=3`).
-        other_gpu: u8 = 1;
+        other_gpu: u8 = 1, range = 0..=3;
         /// `execve` retries at the next idle point before reporting `Failed` (`0..=5`).
-        relaunch: u8 = 1;
+        relaunch: u8 = 1, range = 0..=5;
     }
 }
 
@@ -381,17 +386,18 @@ ouro_config::section_type! {
     }
 }
 
+fn check_nested_errors(errors: Vec<ouro_config::FieldError>) -> Result<(), FieldErrorKind> {
+    if let Some(first) = errors.into_iter().next() {
+        Err(first.kind)
+    } else {
+        Ok(())
+    }
+}
+
 fn validate_retry(cfg: &RenderRetryConfig) -> Result<(), FieldErrorKind> {
-    if *cfg.device_request() > 5 {
-        return Err(FieldErrorKind::OutOfRange { expected: "0..=5" });
-    }
-    if *cfg.prewarm() > 5 {
-        return Err(FieldErrorKind::OutOfRange { expected: "0..=5" });
-    }
-    if *cfg.look_oom() > 10 {
-        return Err(FieldErrorKind::OutOfRange { expected: "0..=10" });
-    }
-    Ok(())
+    let mut errors = Vec::new();
+    cfg.validate("render.retry", &mut errors);
+    check_nested_errors(errors)
 }
 
 fn validate_liquid_glass(cfg: &LiquidGlassConfig) -> Result<(), FieldErrorKind> {
@@ -416,13 +422,9 @@ fn validate_gpu(cfg: &RenderGpuConfig) -> Result<(), FieldErrorKind> {
             expected: "non-empty ICD glob",
         });
     }
-    if *cfg.retry().other_gpu() > 3 {
-        return Err(FieldErrorKind::OutOfRange { expected: "0..=3" });
-    }
-    if *cfg.retry().relaunch() > 5 {
-        return Err(FieldErrorKind::OutOfRange { expected: "0..=5" });
-    }
-    Ok(())
+    let mut errors = Vec::new();
+    cfg.retry().validate("render.gpu.retry", &mut errors);
+    check_nested_errors(errors)
 }
 
 ouro_config::section! {

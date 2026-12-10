@@ -290,3 +290,56 @@ fn cli_render_status_and_look_validate_and_persist_without_gpu_or_dbus() {
 
     drop(std::fs::remove_dir_all(&root));
 }
+
+#[test]
+fn env_override_reexec_only_classifies_vk_loader_layers_disable_not_foreign_vars() {
+    let found = detect_env_overrides_from(4242, |k| match k {
+        k if k == LAUNCH_MARKER => Some("7:VK_LOADER_DRIVERS_SELECT".to_owned()),
+        k if k == REEXEC_MARKER => Some("4242".to_owned()),
+        "VK_LOADER_DRIVERS_SELECT" => Some("intel_icd*".to_owned()),
+        "VK_LOADER_LAYERS_DISABLE" => Some("VK_LAYER_LUNARG_api_dump".to_owned()),
+        "WGPU_POWER_PREF" => Some("high".to_owned()),
+        "ICED_PRESENT_MODE" => Some("immediate".to_owned()),
+        _ => None,
+    });
+    assert_eq!(found.len(), 4);
+
+    let source_of = |name: &str| {
+        found
+            .iter()
+            .find(|o| o.name == name)
+            .map(|o| o.source)
+            .expect("expected override")
+    };
+    assert_eq!(
+        source_of("VK_LOADER_DRIVERS_SELECT"),
+        EnvOverrideSource::Launcher
+    );
+    assert_eq!(
+        source_of("VK_LOADER_LAYERS_DISABLE"),
+        EnvOverrideSource::InitReexec
+    );
+    assert_eq!(source_of("WGPU_POWER_PREF"), EnvOverrideSource::User);
+    assert_eq!(source_of("ICED_PRESENT_MODE"), EnvOverrideSource::User);
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let sub = CaptureSubscriber {
+        events: Arc::clone(&events),
+    };
+    tracing::subscriber::with_default(sub, || {
+        log_env_overrides(&found, AdapterPreference::Integrated);
+    });
+    let captured = events.lock().expect("lock");
+    assert_eq!(captured.len(), 4);
+    let level_of = |name: &str| {
+        captured
+            .iter()
+            .find(|e| e.fields.get("env").map(String::as_str) == Some(name))
+            .map(|e| e.level)
+            .expect("expected event")
+    };
+    assert_eq!(level_of("VK_LOADER_DRIVERS_SELECT"), Level::INFO);
+    assert_eq!(level_of("VK_LOADER_LAYERS_DISABLE"), Level::INFO);
+    assert_eq!(level_of("WGPU_POWER_PREF"), Level::WARN);
+    assert_eq!(level_of("ICED_PRESENT_MODE"), Level::WARN);
+}

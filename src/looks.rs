@@ -12,7 +12,14 @@ use core::fmt;
 /// assert_eq!(API_VERSION, ApiVersion { major: 1, minor: 0 });
 /// assert_eq!(API_VERSION.to_string(), "1.0");
 /// ```
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(
+    ::core::clone::Clone,
+    ::core::marker::Copy,
+    ::core::fmt::Debug,
+    ::core::cmp::PartialEq,
+    ::core::cmp::Eq,
+    ::core::hash::Hash,
+)]
 pub struct ApiVersion {
     /// Breaking contract major version.
     pub major: u16,
@@ -74,7 +81,7 @@ macro_rules! register_looks {
             ),+ $(,)?
         }
     ) => {
-        const _: () = assert!(
+        const _: () = ::core::assert!(
             $crate::looks::API_VERSION.major == 1,
             "register_looks! requires ouro-render API_VERSION major == 1"
         );
@@ -110,24 +117,24 @@ macro_rules! register_looks {
 
             /// Look up a variant by its exact kebab-case configuration name.
             #[must_use]
-            pub fn from_name(s: &str) -> Option<Self> {
+            pub fn from_name(s: &str) -> ::core::option::Option<Self> {
                 match s {
-                    $($str_name => Some(Self::$variant),)+
-                    _ => None,
+                    $($str_name => ::core::option::Option::Some(Self::$variant),)+
+                    _ => ::core::option::Option::None,
                 }
             }
         }
 
-        impl core::fmt::Display for $name {
-            fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        impl ::core::fmt::Display for $name {
+            fn fmt(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
                 f.write_str(self.as_str())
             }
         }
 
-        impl core::str::FromStr for $name {
+        impl ::core::str::FromStr for $name {
             type Err = $crate::error::RenderError;
 
-            fn from_str(s: &str) -> Result<Self, Self::Err> {
+            fn from_str(s: &str) -> ::core::result::Result<Self, Self::Err> {
                 Self::from_name(s).ok_or_else(|| $crate::error::RenderError::unknown_look(s))
             }
         }
@@ -138,7 +145,7 @@ macro_rules! register_looks {
             fn serialize<S: $crate::__private::serde::Serializer>(
                 &self,
                 serializer: S,
-            ) -> Result<S::Ok, S::Error> {
+            ) -> ::core::result::Result<S::Ok, S::Error> {
                 serializer.serialize_str(self.as_str())
             }
         }
@@ -146,20 +153,20 @@ macro_rules! register_looks {
         impl<'de> $crate::__private::serde::Deserialize<'de> for $name {
             fn deserialize<D: $crate::__private::serde::Deserializer<'de>>(
                 deserializer: D,
-            ) -> Result<Self, D::Error> {
+            ) -> ::core::result::Result<Self, D::Error> {
                 struct LookVisitor;
 
                 impl $crate::__private::serde::de::Visitor<'_> for LookVisitor {
                     type Value = $name;
 
-                    fn expecting(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+                    fn expecting(&self, f: &mut ::core::fmt::Formatter<'_>) -> ::core::fmt::Result {
                         f.write_str("a registered kebab-case look identifier")
                     }
 
                     fn visit_str<E: $crate::__private::serde::de::Error>(
                         self,
                         v: &str,
-                    ) -> Result<Self::Value, E> {
+                    ) -> ::core::result::Result<Self::Value, E> {
                         $name::from_name(v).ok_or_else(|| {
                             E::unknown_variant(v, &[$($str_name),+])
                         })
@@ -170,10 +177,14 @@ macro_rules! register_looks {
             }
         }
 
-        $crate::__if_schema! {
+        $crate::__private::ouro_config::__if_schema! {
             impl $crate::__private::ouro_config::__private::schemars::JsonSchema for $name {
-                fn schema_name() -> std::borrow::Cow<'static, str> {
-                    std::borrow::Cow::Borrowed(stringify!($name))
+                fn schema_name() -> ::std::borrow::Cow<'static, str> {
+                    ::std::borrow::Cow::Borrowed(::core::stringify!($name))
+                }
+
+                fn schema_id() -> ::std::borrow::Cow<'static, str> {
+                    ::std::borrow::Cow::Borrowed(::core::concat!(::core::module_path!(), "::", ::core::stringify!($name)))
                 }
 
                 fn json_schema(
