@@ -214,6 +214,17 @@ impl GlassSurface {
         }
     }
 
+    /// Poison-aware lock of the CPU-side [`GlassScene`] (`CORE-001` §"Failure", Slice 2 N6).
+    ///
+    /// Used by `OuroPipeline` so a poisoned scene mutex is treated as a look failure
+    /// (falling back to `solid` with an error log) instead of silently reading corrupt state.
+    pub fn try_scene(&self) -> Result<MutexGuard<'_, GlassScene>, RenderError> {
+        match self.scene.lock() {
+            Ok(guard) => Ok(guard),
+            Err(_poisoned) => Err(RenderError::poisoned("glass_scene")),
+        }
+    }
+
     /// Update the configured [`LookId`] (e.g. on hot config reload).
     pub fn set_look(&self, look: LookId) {
         let prev = self.configured_look();
