@@ -34,6 +34,8 @@ fault-injection = ["gpu"]
 error-trace = ["ouro-runtime/error-trace"]
 # Generate JSON Schema (Draft 2020-12) for RenderConfig and render enums.
 schema = ["ouro-config/schema", "ouro-theme/schema"]
+# Opt-in zero-allocation verification suite (never in default; safe under --all-features).
+alloc-tests = ["gpu", "dep:allocation-counter"]
 
 [dependencies]
 ouro-config = { git = "https://github.com/Moins-Technologies-Inc/OuroConfig.git", rev = "3b54bbd4fa72fff922ba04aec049784c0861483d", default-features = false, features = ["store"] }
@@ -45,6 +47,7 @@ wgpu = { version = "30", default-features = false, features = ["std", "vulkan", 
 liquid-rust = { version = "=0.2.6", optional = true }
 ouro-capture = { git = "https://github.com/Moins-Technologies-Inc/OuroCapture.git", rev = "6685f9c3a499647963656780729c556da864caed", default-features = false, optional = true }
 futures = { version = "0.3", default-features = false, features = ["executor"], optional = true }
+allocation-counter = { version = "0.8.1", optional = true }
 serde = { version = "1.0.228", default-features = false, features = ["std", "derive"] }
 thiserror = { version = "2.0.21", default-features = false, features = ["std"] }
 tracing = { version = "0.1.44", default-features = false, features = ["std"] }
@@ -68,3 +71,7 @@ map_err_ignore = "deny"
 
 [lints.cargo]
 unused_dependencies = "deny"
+
+[[test]]
+name = "slice5_alloc"
+required-features = ["alloc-tests"]
