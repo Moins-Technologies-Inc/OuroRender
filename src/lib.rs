@@ -3,8 +3,10 @@
 
 //! Render adapter contract, switchable looks, `render.*` configuration namespace,
 //! GPU-free status/CLI (`CORE-001` Slice 1), CPU-side scene/surface/backdrop/solid
-//! contract (`CORE-001` Slice 2), and the liquid-glass `iced_wgpu` bridge, normalise pass,
-//! and standalone Vulkan device helper (`CORE-001` Slice 3).
+//! contract (`CORE-001` Slice 2), the liquid-glass `iced_wgpu` bridge, normalise pass,
+//! and standalone Vulkan device helper (`CORE-001` Slice 3), and GPU error policy,
+//! `FrameCheck`, look validation, synthetic-backdrop `prewarm`, and `R75-3` recovery
+//! (`CORE-001` Slice 4).
 //!
 //! With `default-features = false`, this crate compiles without `iced_core`, `iced_wgpu`,
 //! `wgpu`, `liquid-rust`, `ouro-capture`, or Wayland dependencies so `ouro-cli` and `ouro-gpu`
@@ -22,6 +24,10 @@ pub mod status;
 
 #[cfg(feature = "gpu")]
 pub mod backdrop;
+#[cfg(feature = "fault-injection")]
+pub mod fault;
+#[cfg(feature = "gpu")]
+pub mod gpu;
 #[cfg(feature = "gpu")]
 pub mod liquid;
 #[cfg(feature = "gpu")]
@@ -31,6 +37,10 @@ pub mod normalise;
 #[cfg(feature = "gpu")]
 pub mod pipeline;
 #[cfg(feature = "gpu")]
+pub mod recovery;
+#[cfg(feature = "gpu")]
+pub mod registry;
+#[cfg(feature = "gpu")]
 pub mod scene;
 #[cfg(feature = "gpu")]
 pub mod solid;
@@ -38,6 +48,8 @@ pub mod solid;
 pub mod standalone;
 #[cfg(feature = "gpu")]
 pub mod surface;
+#[cfg(feature = "gpu")]
+pub mod validation;
 
 #[cfg(feature = "gpu")]
 pub use backdrop::{BackdropFrame, BackdropSlot};
