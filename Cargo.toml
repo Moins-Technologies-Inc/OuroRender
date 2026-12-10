@@ -26,6 +26,8 @@ gpu = [
     "dep:ouro-capture",
     "dep:futures",
 ]
+# Standalone wgpu device creation helper (tests, benches, Ironbar adapter).
+standalone = ["gpu"]
 # Capture backtrace and span trace in release builds too.
 error-trace = ["ouro-runtime/error-trace"]
 # Generate JSON Schema (Draft 2020-12) for RenderConfig and render enums.
