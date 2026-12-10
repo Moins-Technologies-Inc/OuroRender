@@ -28,6 +28,8 @@ gpu = [
 ]
 # Standalone wgpu device creation helper (tests, benches, Ironbar adapter).
 standalone = ["gpu"]
+# Test-only GPU fault injection (`render.dev.fault`, CORE-001 acceptance 13; never in packaged builds).
+fault-injection = ["gpu"]
 # Capture backtrace and span trace in release builds too.
 error-trace = ["ouro-runtime/error-trace"]
 # Generate JSON Schema (Draft 2020-12) for RenderConfig and render enums.

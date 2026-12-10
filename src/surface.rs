@@ -9,6 +9,7 @@ use ouro_theme::SurfaceRole;
 
 use crate::backdrop::BackdropSlot;
 use crate::error::{RenderError, RenderErrorKind};
+use crate::gpu;
 use crate::looks::LookId;
 use crate::scene::GlassScene;
 
@@ -231,22 +232,23 @@ impl GlassSurface {
         self.look.store(look.to_u8(), Ordering::Release);
         if prev != look {
             self.stats.set_failed_look(false);
+            gpu::clear_surface_suspect(self.key);
         }
     }
 
     /// Effective [`LookId`] for the current frame:
-    /// - [`LookId::Solid`] while safe mode is active, configured look is `solid`, or the
-    ///   configured GPU look failed;
+    /// - [`LookId::Solid`] while safe mode is active (per-surface or process-wide), configured
+    ///   look is `solid`, the surface is marked suspect, or the configured GPU look failed;
     /// - the configured GPU look during an armed pre-warm frame (synthetic backdrop);
     /// - [`LookId::Solid`] while no real backdrop exists;
     /// - the configured GPU look once a real backdrop is present.
     #[must_use]
     pub fn effective_look(&self) -> LookId {
-        if self.safe_mode.load(Ordering::Acquire) {
+        if self.safe_mode.load(Ordering::Acquire) || gpu::is_safe_mode() {
             return LookId::Solid;
         }
         let configured = self.configured_look();
-        if !configured.is_gpu() || self.stats.failed_look() {
+        if !configured.is_gpu() || self.stats.failed_look() || gpu::is_surface_suspect(self.key) {
             return LookId::Solid;
         }
         if self.prewarm.load(Ordering::Acquire) || self.backdrop.has_backdrop() {
@@ -287,6 +289,7 @@ impl GlassSurface {
             Err(mut poisoned) => **poisoned.get_mut() = PrewarmStatus::Pending,
         }
         self.stats.set_failed_look(false);
+        gpu::clear_surface_suspect(self.key);
         self.prewarm.store(true, Ordering::Release);
         Ok(())
     }
@@ -338,9 +341,10 @@ impl GlassSurface {
         self.stats.set_failed_look(true);
     }
 
-    /// Clear a prior GPU look failure flag.
+    /// Clear a prior GPU look failure flag and suspect marker.
     pub fn clear_look_failed(&self) {
         self.stats.set_failed_look(false);
+        gpu::clear_surface_suspect(self.key);
     }
 
     /// Enable or disable safe mode for this surface (when `true`, `effective_look` is `solid`).
@@ -348,10 +352,10 @@ impl GlassSurface {
         self.safe_mode.store(active, Ordering::Release);
     }
 
-    /// `true` when safe mode is active for this surface.
+    /// `true` when safe mode is active for this surface (or process-wide).
     #[must_use]
     pub fn is_safe_mode(&self) -> bool {
-        self.safe_mode.load(Ordering::Acquire)
+        self.safe_mode.load(Ordering::Acquire) || gpu::is_safe_mode()
     }
 
     /// Access the surface's [`BackdropSlot`] (producer: `ouro-capture`; consumer: pipeline).

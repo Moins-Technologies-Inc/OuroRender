@@ -4,6 +4,8 @@
 //! adapter) without starting an `iced` shell. Uses `futures::executor::block_on` for
 //! reactor-free `wgpu` futures (`CORE-010` allow-list) and enforces Vulkan-only + sRGB checks.
 
+use std::sync::OnceLock;
+
 use tracing::{info, warn};
 
 use crate::config::{AdapterPreference, PowerPreference};
@@ -92,14 +94,20 @@ pub fn select_srgb_format(
     }
 }
 
+/// Shared Vulkan [`wgpu::Instance`] so every [`wgpu::Device`] created by [`standalone`] gets a
+/// unique `DeviceId` within one `wgpu_core::Global` context.
+static STANDALONE_INSTANCE: OnceLock<wgpu::Instance> = OnceLock::new();
+
 /// Create a standalone Vulkan [`Gpu`] device and queue (`CORE-001` §"Standard API").
 ///
 /// Uses `wgpu::Backends::VULKAN` exclusively (no GL/Metal/DX12 fallback) and resolves the
 /// reactor-free adapter/device futures via [`block_on_reactor_free`].
 pub fn standalone(sel: AdapterSelection, want: wgpu::Features) -> Result<Gpu, RenderError> {
-    let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
-        backends: wgpu::Backends::VULKAN,
-        ..wgpu::InstanceDescriptor::new_without_display_handle()
+    let instance = STANDALONE_INSTANCE.get_or_init(|| {
+        wgpu::Instance::new(wgpu::InstanceDescriptor {
+            backends: wgpu::Backends::VULKAN,
+            ..wgpu::InstanceDescriptor::new_without_display_handle()
+        })
     });
 
     let adapter = block_on_reactor_free(instance.request_adapter(&wgpu::RequestAdapterOptions {

@@ -246,6 +246,96 @@ with_schema_derive! {
     }
 }
 
+#[cfg(feature = "fault-injection")]
+with_schema_derive! {
+    /// Test-only GPU fault injection mode (`render.dev.fault`, `feature = "fault-injection"`,
+    /// `CORE-001` acceptance 13). Never compiled into packaged builds.
+    ///
+    /// ```
+    /// use ouro_render::config::DevFault;
+    ///
+    /// assert_eq!(DevFault::default(), DevFault::None);
+    /// assert_eq!(DevFault::LookLiveCreate.as_str(), "look-live-create");
+    /// ```
+    #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+    #[serde(rename_all = "kebab-case")]
+    pub enum DevFault {
+        /// No fault injected (default).
+        #[default]
+        None,
+        /// Invalid pipeline descriptor inside `GpuLook::new` (13a).
+        LookPipeline,
+        /// Incompatible attachment format in the look-validation frame (13b).
+        LookEncode,
+        /// Incompatible attachment format on a live frame after validation (13c, 13d).
+        LookEncodeLive,
+        /// Oversized frame forcing `liquid-rust`'s lazy `Pyramid::new` to fail (13g).
+        LookLiveCreate,
+        /// Incompatible attachment format in the runner's own pass (13e).
+        RunnerEncode,
+        /// Explicit `Device::destroy()` triggering device loss (13e).
+        DeviceDestroy,
+    }
+}
+
+#[cfg(feature = "fault-injection")]
+impl DevFault {
+    /// Stable kebab-case configuration name.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::LookPipeline => "look-pipeline",
+            Self::LookEncode => "look-encode",
+            Self::LookEncodeLive => "look-encode-live",
+            Self::LookLiveCreate => "look-live-create",
+            Self::RunnerEncode => "runner-encode",
+            Self::DeviceDestroy => "device-destroy",
+        }
+    }
+
+    /// Parse a kebab-case fault name.
+    #[must_use]
+    pub fn from_name(s: &str) -> Option<Self> {
+        match s {
+            "none" => Some(Self::None),
+            "look-pipeline" => Some(Self::LookPipeline),
+            "look-encode" => Some(Self::LookEncode),
+            "look-encode-live" => Some(Self::LookEncodeLive),
+            "look-live-create" => Some(Self::LookLiveCreate),
+            "runner-encode" => Some(Self::RunnerEncode),
+            "device-destroy" => Some(Self::DeviceDestroy),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(feature = "fault-injection")]
+impl fmt::Display for DevFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+#[cfg(feature = "fault-injection")]
+ouro_config::non_secret_type!(DevFault);
+
+#[cfg(feature = "fault-injection")]
+ouro_config::section_type! {
+    /// Test-only developer fault-injection settings (`render.dev.*`, `feature = "fault-injection"`).
+    ///
+    /// ```
+    /// use ouro_render::config::{DevFault, RenderDevConfig};
+    ///
+    /// let cfg = RenderDevConfig::default();
+    /// assert_eq!(*cfg.fault(), DevFault::None);
+    /// ```
+    pub struct RenderDevConfig {
+        /// Fault to inject for acceptance 13 GPU error tests (`render.dev.fault`).
+        fault: DevFault = DevFault::None;
+    }
+}
+
 ouro_config::non_secret_type!(
     AdapterPreference,
     PlanAdapter,
@@ -427,56 +517,70 @@ fn validate_gpu(cfg: &RenderGpuConfig) -> Result<(), FieldErrorKind> {
     check_nested_errors(errors)
 }
 
-ouro_config::section! {
-    /// Complete `render.*` configuration section (`CORE-001` + `CORE-002` keys per `R3-3`).
-    ///
-    /// ```
-    /// use ouro_config::Section;
-    /// use ouro_render::config::RenderConfig;
-    /// use ouro_render::looks::LookId;
-    ///
-    /// assert_eq!(RenderConfig::NAMESPACE, "render");
-    /// let cfg = RenderConfig::default();
-    /// assert_eq!(*cfg.look(), LookId::LiquidGlass);
-    /// ```
-    pub struct RenderConfig in "render" (version = 1) {
-        /// Active render look (`solid` or `liquid-glass`).
-        look: LookId = LookId::LiquidGlass, reload = hot;
-        /// Per-surface look overrides keyed by `ouro_theme::SurfaceRole`.
-        surfaces: EnumMap<SurfaceRole, SurfaceRenderConfig> = EnumMap::new(), reload = hot;
-        /// GPU adapter preference when `render.auto_switch` is off or not effective.
-        adapter: AdapterPreference = AdapterPreference::Discrete, reload = restart;
-        /// Synchronise frame presentation to display vblank.
-        vsync: bool = true, reload = hot;
-        /// Frame-rate cap; `0` follows display rate, otherwise `30..=480`.
-        max_fps: u16 = 0, range = 0 | 30..=480, reload = hot;
-        /// Seconds before dropping inactive look GPU state (`0..=3600`).
-        release_unused_after_s: u32 = 30, range = 0..=3600, reload = hot;
-        /// Retain the active look GPU state while a daemon surface is hidden.
-        keep_hidden_state: bool = true, reload = hot;
-        /// Pre-warm GPU look state offscreen at daemon startup.
-        prewarm: bool = true, reload = restart;
-        /// GPU timestamp query reporting mode (`off`, `sampled`, `always`).
-        gpu_timing: GpuTimingMode = GpuTimingMode::Off, reload = hot;
-        /// Retry budgets for device requests, pre-warm, and look OOM recovery.
-        retry: RenderRetryConfig = RenderRetryConfig::default(), check = validate_retry, reload = hot;
-        /// Liquid-glass look parameters (`render.liquid_glass.*`).
-        liquid_glass: LiquidGlassConfig = LiquidGlassConfig::default(), check = validate_liquid_glass, reload = hot;
-        /// Enable automatic GPU switching by power plan on switchable laptops (`CORE-002`).
-        auto_switch: bool = true, reload = hot;
-        /// Mapping from power plan to target GPU adapter (`CORE-002`).
-        adapter_by_plan: AdapterByPlanConfig = AdapterByPlanConfig::default(), reload = hot;
-        /// Allow switching to integrated GPU while on AC power (`CORE-002`).
-        auto_switch_on_ac: bool = false, reload = hot;
-        /// Plan-change debounce window in milliseconds (`0..=60000`, `CORE-002`).
-        switch_debounce_ms: u32 = 1500, range = 0..=60_000, reload = hot;
-        /// Policy when a GPU switch occurs while a surface is visible (`CORE-002`).
-        switch_visible: SwitchVisiblePolicy = SwitchVisiblePolicy::Defer, reload = hot;
-        /// Maximum defer duration in seconds when `switch_visible = relaunch` (`10..=86400`, `CORE-002`).
-        switch_defer_max_s: u32 = 600, range = 10..=86_400, reload = hot;
-        /// Switchable-GPU RTD3, ICD filter, external unit, and retry settings (`CORE-002`).
-        gpu: RenderGpuConfig = RenderGpuConfig::default(), check = validate_gpu, reload = hot;
-    }
+macro_rules! define_render_config {
+    ($($extra:tt)*) => {
+        ouro_config::section! {
+            /// Complete `render.*` configuration section (`CORE-001` + `CORE-002` keys per `R3-3`).
+            ///
+            /// ```
+            /// use ouro_config::Section;
+            /// use ouro_render::config::RenderConfig;
+            /// use ouro_render::looks::LookId;
+            ///
+            /// assert_eq!(RenderConfig::NAMESPACE, "render");
+            /// let cfg = RenderConfig::default();
+            /// assert_eq!(*cfg.look(), LookId::LiquidGlass);
+            /// ```
+            pub struct RenderConfig in "render" (version = 1) {
+                /// Active render look (`solid` or `liquid-glass`).
+                look: LookId = LookId::LiquidGlass, reload = hot;
+                /// Per-surface look overrides keyed by `ouro_theme::SurfaceRole`.
+                surfaces: EnumMap<SurfaceRole, SurfaceRenderConfig> = EnumMap::new(), reload = hot;
+                /// GPU adapter preference when `render.auto_switch` is off or not effective.
+                adapter: AdapterPreference = AdapterPreference::Discrete, reload = restart;
+                /// Synchronise frame presentation to display vblank.
+                vsync: bool = true, reload = hot;
+                /// Frame-rate cap; `0` follows display rate, otherwise `30..=480`.
+                max_fps: u16 = 0, range = 0 | 30..=480, reload = hot;
+                /// Seconds before dropping inactive look GPU state (`0..=3600`).
+                release_unused_after_s: u32 = 30, range = 0..=3600, reload = hot;
+                /// Retain the active look GPU state while a daemon surface is hidden.
+                keep_hidden_state: bool = true, reload = hot;
+                /// Pre-warm GPU look state offscreen at daemon startup.
+                prewarm: bool = true, reload = restart;
+                /// GPU timestamp query reporting mode (`off`, `sampled`, `always`).
+                gpu_timing: GpuTimingMode = GpuTimingMode::Off, reload = hot;
+                /// Retry budgets for device requests, pre-warm, and look OOM recovery.
+                retry: RenderRetryConfig = RenderRetryConfig::default(), check = validate_retry, reload = hot;
+                /// Liquid-glass look parameters (`render.liquid_glass.*`).
+                liquid_glass: LiquidGlassConfig = LiquidGlassConfig::default(), check = validate_liquid_glass, reload = hot;
+                /// Enable automatic GPU switching by power plan on switchable laptops (`CORE-002`).
+                auto_switch: bool = true, reload = hot;
+                /// Mapping from power plan to target GPU adapter (`CORE-002`).
+                adapter_by_plan: AdapterByPlanConfig = AdapterByPlanConfig::default(), reload = hot;
+                /// Allow switching to integrated GPU while on AC power (`CORE-002`).
+                auto_switch_on_ac: bool = false, reload = hot;
+                /// Plan-change debounce window in milliseconds (`0..=60000`, `CORE-002`).
+                switch_debounce_ms: u32 = 1500, range = 0..=60_000, reload = hot;
+                /// Policy when a GPU switch occurs while a surface is visible (`CORE-002`).
+                switch_visible: SwitchVisiblePolicy = SwitchVisiblePolicy::Defer, reload = hot;
+                /// Maximum defer duration in seconds when `switch_visible = relaunch` (`10..=86400`, `CORE-002`).
+                switch_defer_max_s: u32 = 600, range = 10..=86_400, reload = hot;
+                /// Switchable-GPU RTD3, ICD filter, external unit, and retry settings (`CORE-002`).
+                gpu: RenderGpuConfig = RenderGpuConfig::default(), check = validate_gpu, reload = hot;
+                $($extra)*
+            }
+        }
+    };
+}
+
+#[cfg(not(feature = "fault-injection"))]
+define_render_config!();
+
+#[cfg(feature = "fault-injection")]
+define_render_config! {
+    /// Test-only GPU fault injection settings (`render.dev.*`, `feature = "fault-injection"`).
+    dev: RenderDevConfig = RenderDevConfig::default(), reload = hot;
 }
 
 impl RenderConfig {
