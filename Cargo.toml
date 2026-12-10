@@ -1,0 +1,49 @@
+[package]
+name = "ouro-render"
+version = "0.1.0"
+description = "Render adapter contract, switchable looks, render.* config namespace and GPU-free status/CLI for OuroCore"
+edition = "2024"
+rust-version = "1.100"
+license = "LicenseRef-FCL-1.0"
+publish = false
+
+[lib]
+name = "ouro_render"
+path = "src/lib.rs"
+
+[features]
+default = ["gpu"]
+# GPU rendering backend (iced/wgpu/liquid-rust/ouro-capture land in slices 2-4; data-only builds disable this).
+gpu = []
+# Capture backtrace and span trace in release builds too.
+error-trace = ["ouro-runtime/error-trace"]
+# Generate JSON Schema (Draft 2020-12) for RenderConfig and render enums.
+schema = ["ouro-config/schema", "ouro-theme/schema"]
+
+[dependencies]
+ouro-config = { git = "https://github.com/Moins-Technologies-Inc/OuroConfig.git", rev = "3b54bbd4fa72fff922ba04aec049784c0861483d", default-features = false, features = ["store"] }
+ouro-runtime = { git = "https://github.com/Moins-Technologies-Inc/OuroRuntime.git", rev = "1dad88dffc67f007eb4f8d46f62a494fa4613270", default-features = false }
+ouro-theme = { git = "https://github.com/Moins-Technologies-Inc/OuroTheme.git", rev = "659dc90687efc39585e279561d28b0a9b37e102b", default-features = false }
+serde = { version = "1.0.228", default-features = false, features = ["std", "derive"] }
+thiserror = { version = "2.0.21", default-features = false, features = ["std"] }
+tracing = { version = "0.1.44", default-features = false, features = ["std"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "deny"
+unused_must_use = "deny"
+
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+dbg_macro = "deny"
+indexing_slicing = "deny"
+let_underscore_must_use = "deny"
+let_underscore_future = "deny"
+map_err_ignore = "deny"
+
+[lints.cargo]
+unused_dependencies = "deny"
