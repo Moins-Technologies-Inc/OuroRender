@@ -220,3 +220,103 @@ register_looks! {
         LiquidGlass = "liquid-glass" => gpu(liquid::LiquidGlass),
     }
 }
+
+impl LookId {
+    /// Encode this [`LookId`] into a compact `u8` for atomic storage.
+    #[must_use]
+    pub const fn to_u8(self) -> u8 {
+        match self {
+            Self::Solid => 0,
+            Self::LiquidGlass => 1,
+        }
+    }
+
+    /// Decode a [`LookId`] from its compact `u8` representation.
+    #[must_use]
+    pub const fn from_u8(value: u8) -> Option<Self> {
+        match value {
+            0 => Some(Self::Solid),
+            1 => Some(Self::LiquidGlass),
+            _ => None,
+        }
+    }
+}
+
+/// Shared GPU handles passed to [`GpuLook`] implementations (`CORE-001` §"Standard API").
+#[cfg(feature = "gpu")]
+#[derive(Clone, Debug)]
+pub struct Gpu {
+    /// Shared wgpu device owned by the UI shell or standalone runner.
+    pub device: wgpu::Device,
+    /// Shared wgpu command queue.
+    pub queue: wgpu::Queue,
+    /// Selected adapter metadata (name, backend, driver).
+    pub info: wgpu::AdapterInfo,
+    /// Enabled device features.
+    pub features: wgpu::Features,
+}
+
+/// Per-frame GPU input handed to [`GpuLook::prepare`] and [`GpuLook::encode`].
+#[cfg(feature = "gpu")]
+#[derive(Clone, Copy, Debug)]
+pub struct FrameInput<'a> {
+    /// Normalised sRGB backdrop texture view matching `size_px`.
+    pub backdrop: &'a wgpu::TextureView,
+    /// Physical target size `(width, height)`.
+    pub size_px: (u32, u32),
+    /// Logical-to-physical scale factor.
+    pub scale: f32,
+    /// `true` only on the frame that normalised a newly uploaded backdrop.
+    pub content_changed: bool,
+}
+
+/// Contract implemented by every GPU shader look (`CORE-001` §"Standard API").
+///
+/// `solid` is not a [`GpuLook`] — it renders quads through [`crate::solid::draw`].
+#[cfg(feature = "gpu")]
+pub trait GpuLook: Sized + Send + 'static {
+    /// Registered [`LookId`] of this GPU look.
+    const ID: LookId;
+
+    /// Create per-surface GPU resources for `target_format`.
+    fn new(
+        gpu: &Gpu,
+        target_format: wgpu::TextureFormat,
+    ) -> Result<Self, crate::error::RenderError>;
+
+    /// Upload CPU-side buffers before encoding.
+    fn prepare(
+        &mut self,
+        gpu: &Gpu,
+        frame: &FrameInput<'_>,
+        scene: &crate::scene::GlassScene,
+    ) -> Result<(), crate::error::RenderError>;
+
+    /// Record draw passes into the frame's shared command encoder.
+    fn encode(
+        &mut self,
+        gpu: &Gpu,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &wgpu::TextureView,
+        frame: &FrameInput<'_>,
+        scene: &crate::scene::GlassScene,
+    );
+}
+
+/// Re-exported `iced_wgpu` shader primitive trait used by the GPU bridge (`CORE-001` Slice 3).
+#[cfg(feature = "gpu")]
+pub use iced_wgpu::primitive::{Pipeline as IcedPipeline, Primitive as IcedPrimitive};
+
+/// Run a reactor-free future (such as wgpu device/scope resolution) on the calling thread
+/// using `futures::executor::block_on` (`CORE-010` allow-list).
+///
+/// ```
+/// use ouro_render::looks::block_on_reactor_free;
+///
+/// assert_eq!(block_on_reactor_free(core::future::ready(42_u32)), 42);
+/// ```
+#[cfg(feature = "gpu")]
+#[must_use]
+pub fn block_on_reactor_free<F: core::future::Future>(future: F) -> F::Output {
+    futures::executor::block_on(future)
+}
