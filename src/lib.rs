@@ -1,12 +1,13 @@
 #![forbid(unsafe_code)]
 #![doc(test(attr(forbid(unsafe_code))))]
 
-//! Render adapter data-only contract, `render.*` configuration namespace,
-//! error types, environment-override detection, and GPU-free status/CLI (`CORE-001` Slice 1).
+//! Render adapter contract, switchable looks, `render.*` configuration namespace,
+//! GPU-free status/CLI (`CORE-001` Slice 1), and CPU-side scene/surface/backdrop/solid
+//! contract (`CORE-001` Slice 2).
 //!
-//! With `default-features = false`, this crate compiles without `iced`, `wgpu`, `liquid-rust`,
-//! `ouro-capture`, or Wayland dependencies so `ouro-cli` and `ouro-gpu` share the single
-//! `render.*` namespace and status/CLI surface.
+//! With `default-features = false`, this crate compiles without `iced_core`, `iced_wgpu`,
+//! `wgpu`, `liquid-rust`, `ouro-capture`, or Wayland dependencies so `ouro-cli` and `ouro-gpu`
+//! share the single `render.*` namespace and status/CLI surface.
 
 #[cfg(not(all(target_os = "linux", target_arch = "x86_64")))]
 compile_error!("ouro-render targets x86_64-unknown-linux-gnu only");
@@ -17,6 +18,36 @@ pub mod env;
 pub mod error;
 pub mod looks;
 pub mod status;
+
+#[cfg(feature = "gpu")]
+pub mod backdrop;
+#[cfg(feature = "gpu")]
+pub mod material;
+#[cfg(feature = "gpu")]
+pub mod scene;
+#[cfg(feature = "gpu")]
+pub mod solid;
+#[cfg(feature = "gpu")]
+pub mod surface;
+
+#[cfg(feature = "gpu")]
+pub use backdrop::{BackdropFrame, BackdropSlot};
+#[cfg(feature = "gpu")]
+pub use liquid_rust::{
+    Animated, Appearance, Color, IOS_SMOOTHING, Material, Rect, Shadow, Spring, Tone, Vec2,
+    smooth_corner,
+};
+#[cfg(feature = "gpu")]
+pub use material::{
+    color_from_rgba, depth_for_height, material_from_glass, resolve_tone, shape_kind_from_radius,
+    shape_spec_from_glass,
+};
+#[cfg(feature = "gpu")]
+pub use scene::{GlassScene, ShapeKey, ShapeKind, ShapeSpec, ShapeView};
+#[cfg(feature = "gpu")]
+pub use surface::{
+    BaseTint, GlassSurface, PrewarmRequest, PrewarmStatus, SurfaceHandle, SurfaceKey, SurfaceStats,
+};
 
 /// Internal re-exports used by [`register_looks!`]; not part of the stable public API.
 #[doc(hidden)]
