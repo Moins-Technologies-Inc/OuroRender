@@ -1,9 +1,10 @@
 //! `iced_wgpu` shader-primitive bridge (`OuroPipeline`, `GlassPrimitive`, `SurfaceRegistry`;
-//! `CORE-001` §"How the bridge works", §"Per-surface state", Slice 4 fault isolation & pre-warm).
+//! `CORE-001` §"How the bridge works", §"Per-surface state", Slice 4 fault isolation & pre-warm,
+//! Slice 5 lifecycle eviction & GPU timestamp ring).
 
 use core::fmt;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use iced_core::Rectangle;
@@ -11,16 +12,18 @@ use iced_wgpu::graphics::Viewport;
 use iced_wgpu::primitive::{Pipeline, Primitive};
 use tracing::{debug, error, trace, warn};
 
-use crate::config::RenderConfig;
+use crate::config::{GpuTimingMode, RenderConfig};
 use crate::error::{GpuError, GpuErrorKind, RenderError, RenderErrorKind};
-use crate::gpu::{self, OomRetryState, PrewarmRetryState};
+use crate::gpu;
+use crate::lifecycle::LifecyclePolicy;
 use crate::looks::{FrameInput, Gpu, GpuLookState, LookId};
-use crate::normalise::{NormalisePass, NormaliseUniforms, needs_renormalise, upload_damage_rects};
+use crate::normalise::NormalisePass;
+use crate::pipeline_state::SurfaceGpuState;
 pub use crate::registry::{INITIAL_SURFACE_CAPACITY, SurfaceRegistry};
-use crate::surface::{BaseTint, GlassSurface, PrewarmRequest, SurfaceHandle, SurfaceKey};
+use crate::surface::{GlassSurface, PrewarmRequest, PrewarmStatus, SurfaceHandle, SurfaceKey};
+use crate::timing::GpuTimingRing;
 use crate::validation::{
-    NormalisedBackdrop, RawBackdrop, create_and_validate_look, create_backdrop_texture,
-    create_raw_texture, synthetic_clear_color,
+    NormalisedBackdrop, create_and_validate_look, create_backdrop_texture, synthetic_clear_color,
 };
 
 /// Returns `true` when physical target dimensions, logical bounds, and scale factor are all
@@ -47,106 +50,23 @@ pub fn is_drawable_size(physical: (u32, u32), bounds: Rectangle, scale: f32) -> 
         && scale > 0.0
 }
 
-struct SurfaceGpuState {
-    raw: Option<RawBackdrop>,
-    backdrop: Option<NormalisedBackdrop>,
-    normalise_uniform_buf: wgpu::Buffer,
-    normalise_bind_group: Option<wgpu::BindGroup>,
-    last_base_tint: Option<BaseTint>,
-    last_scale: f32,
-    uploaded_generation: Option<u64>,
-    pending_normalise: AtomicBool,
-    frame_ready: AtomicBool,
-    frame_size_px: (u32, u32),
-    frame_scale: f32,
-    look_state: Option<Mutex<GpuLookState>>,
-    oom_retry: OomRetryState,
-    prewarm_retry: PrewarmRetryState,
-    prewarm_exhausted: Option<RenderErrorKind>,
-}
-
-impl SurfaceGpuState {
-    fn new(
-        device: &wgpu::Device,
-        normalise: &NormalisePass,
-        oom_max: u8,
-        oom_cooldown: Duration,
-        prewarm_max: u8,
-    ) -> Self {
-        Self {
-            raw: None,
-            backdrop: None,
-            normalise_uniform_buf: normalise.create_uniform_buffer(device),
-            normalise_bind_group: None,
-            last_base_tint: None,
-            last_scale: 0.0,
-            uploaded_generation: None,
-            pending_normalise: AtomicBool::new(false),
-            frame_ready: AtomicBool::new(false),
-            frame_size_px: (0, 0),
-            frame_scale: 1.0,
-            look_state: None,
-            oom_retry: OomRetryState::new(oom_max, oom_cooldown),
-            prewarm_retry: PrewarmRetryState::new(prewarm_max),
-            prewarm_exhausted: None,
-        }
-    }
-
-    fn clear_gpu_backdrops(&mut self) {
-        self.raw = None;
-        self.backdrop = None;
-        self.normalise_bind_group = None;
-        self.uploaded_generation = None;
-        self.pending_normalise.store(false, Ordering::Release);
-    }
-
-    fn invalidate_backdrop_r75_3(&mut self, surface: &GlassSurface) {
-        self.clear_gpu_backdrops();
-        surface.backdrop().mark_unusable();
-    }
-
-    fn handle_gpu_error(
-        &mut self,
-        surface: &GlassSurface,
-        err: &GpuError,
-        uploaded_this_frame: bool,
-        now: Instant,
-    ) {
-        if uploaded_this_frame {
-            self.invalidate_backdrop_r75_3(surface);
-        }
-        if err.kind() == GpuErrorKind::OutOfMemory {
-            self.look_state = None;
-            let exhausted = self.oom_retry.record_oom(now);
-            warn!(
-                surface.key = surface.key(),
-                surface.role = ?surface.role(),
-                look = surface.configured_look().as_str(),
-                retries_used = self.oom_retry.retries_used(),
-                exhausted,
-                error = %err,
-                "GPU out of memory; dropping look state and falling back to solid"
-            );
-            if exhausted {
-                surface.mark_look_failed();
-            }
-        } else {
-            surface.mark_look_failed();
-        }
-    }
-}
-
-/// Shared `iced_wgpu` shader [`Pipeline`] owning the normalise pass and per-surface GPU state
-/// (`CORE-001` §"How the bridge works").
+/// Shared `iced_wgpu` shader [`Pipeline`] owning the normalise pass, per-surface GPU state,
+/// resource eviction policy, and 16-entry GPU timestamp readback ring
+/// (`CORE-001` §"How the bridge works", §"Per-surface state", §"Measurement protocol").
 pub struct OuroPipeline {
     gpu: Gpu,
     format: wgpu::TextureFormat,
     normalise: NormalisePass,
     surfaces: SurfaceRegistry<SurfaceGpuState>,
+    lifecycle_policy: LifecyclePolicy,
+    timing: GpuTimingRing,
     oom_max_retries: u8,
     oom_cooldown: Duration,
     prewarm_max_retries: u8,
     look_creates: u64,
+    look_evictions: u64,
+    look_switches: u64,
+    fallbacks: u64,
 }
 
 impl fmt::Debug for OuroPipeline {
@@ -154,13 +74,16 @@ impl fmt::Debug for OuroPipeline {
         f.debug_struct("OuroPipeline")
             .field("format", &self.format)
             .field("surfaces", &self.surfaces)
+            .field("lifecycle_policy", &self.lifecycle_policy)
+            .field("timing", &self.timing)
             .field("look_creates", &self.look_creates)
+            .field("look_evictions", &self.look_evictions)
             .finish()
     }
 }
 
 impl OuroPipeline {
-    /// Construct an [`OuroPipeline`] from an explicit [`Gpu`] bundle using default retry config.
+    /// Construct an [`OuroPipeline`] from an explicit [`Gpu`] bundle using default config.
     #[must_use]
     pub fn with_gpu(gpu: Gpu, format: wgpu::TextureFormat) -> Self {
         Self::with_config(gpu, format, &RenderConfig::default())
@@ -169,13 +92,15 @@ impl OuroPipeline {
     /// Construct an [`OuroPipeline`] from an explicit [`Gpu`] bundle and [`RenderConfig`].
     #[must_use]
     pub fn with_config(gpu: Gpu, format: wgpu::TextureFormat, config: &RenderConfig) -> Self {
-        Self::with_retry_budget(
+        let mut pipe = Self::with_retry_budget(
             gpu,
             format,
             *config.retry().look_oom(),
             Duration::from_secs(u64::from(*config.release_unused_after_s())),
             *config.retry().prewarm(),
-        )
+        );
+        pipe.apply_config(config);
+        pipe
     }
 
     /// Construct an [`OuroPipeline`] with explicit OOM and pre-warm retry budgets.
@@ -188,22 +113,91 @@ impl OuroPipeline {
         prewarm_max_retries: u8,
     ) -> Self {
         let normalise = NormalisePass::new(&gpu.device);
+        let timing = GpuTimingRing::new(&gpu.device, &gpu.queue, GpuTimingMode::Off);
         Self {
             gpu,
             format,
             normalise,
             surfaces: SurfaceRegistry::new(),
+            lifecycle_policy: LifecyclePolicy::new(oom_cooldown, true),
+            timing,
             oom_max_retries,
             oom_cooldown,
             prewarm_max_retries,
             look_creates: 0,
+            look_evictions: 0,
+            look_switches: 0,
+            fallbacks: 0,
         }
+    }
+
+    /// Hot-apply lifecycle and GPU timing settings from `config`.
+    pub fn apply_config(&mut self, config: &RenderConfig) {
+        self.lifecycle_policy = LifecyclePolicy::from_config(config);
+        self.oom_cooldown = self.lifecycle_policy.release_unused_after();
+        self.oom_max_retries = *config.retry().look_oom();
+        self.prewarm_max_retries = *config.retry().prewarm();
+        self.timing.set_mode(*config.gpu_timing());
+    }
+
+    /// Hot-update the resource eviction [`LifecyclePolicy`].
+    pub fn set_lifecycle_policy(&mut self, policy: LifecyclePolicy) {
+        self.lifecycle_policy = policy;
+        self.oom_cooldown = policy.release_unused_after();
+    }
+
+    /// Current resource eviction [`LifecyclePolicy`].
+    #[must_use]
+    pub const fn lifecycle_policy(&self) -> LifecyclePolicy {
+        self.lifecycle_policy
+    }
+
+    /// Hot-update the GPU timestamp query mode (`render.gpu_timing`).
+    pub fn set_gpu_timing_mode(&self, mode: GpuTimingMode) {
+        self.timing.set_mode(mode);
+    }
+
+    /// Current [`GpuTimingMode`].
+    #[must_use]
+    pub fn gpu_timing_mode(&self) -> GpuTimingMode {
+        self.timing.mode()
+    }
+
+    /// `true` when the underlying Vulkan device supports encoder-level GPU timestamps.
+    #[must_use]
+    pub fn gpu_timing_supported(&self) -> bool {
+        self.timing.gpu_supported()
+    }
+
+    /// Total number of completed GPU timestamp samples read back by the ring.
+    #[must_use]
+    pub fn gpu_timing_samples(&self) -> u64 {
+        self.timing.samples_completed()
+    }
+
+    /// Blocking poll of in-flight GPU timestamp readbacks (intended for tests/benchmarks after
+    /// `Queue::submit`). Updates each surface's [`crate::SurfaceStats::last_gpu_ns`].
+    pub fn flush_gpu_timing(&self) -> usize {
+        self.timing
+            .poll_completed(&self.gpu.device, true, |sample| {
+                if let Some(surface) = self.surfaces.surface_handle(sample.surface_key) {
+                    surface.stats().record_gpu_ns(sample.gpu_ns);
+                }
+            })
     }
 
     /// Number of surfaces currently tracked by this pipeline.
     #[must_use]
     pub fn surface_count(&self) -> usize {
         self.surfaces.len()
+    }
+
+    /// `true` when `key` currently holds allocated GPU look state or backdrop textures.
+    #[must_use]
+    pub fn has_surface_gpu_state(&self, key: SurfaceKey) -> bool {
+        self.surfaces
+            .get(key)
+            .is_some_and(SurfaceGpuState::has_gpu_state)
     }
 
     /// Total duplicate-primitive rejections (`render.duplicate_primitive`).
@@ -216,6 +210,24 @@ impl OuroPipeline {
     #[must_use]
     pub const fn look_creates(&self) -> u64 {
         self.look_creates
+    }
+
+    /// Total inactive/hidden GPU look evictions performed during `trim`.
+    #[must_use]
+    pub const fn look_evictions(&self) -> u64 {
+        self.look_evictions
+    }
+
+    /// Total look switches observed across surfaces (`render.look_switches`).
+    #[must_use]
+    pub const fn look_switches(&self) -> u64 {
+        self.look_switches
+    }
+
+    /// Total GPU-to-solid fallbacks observed (`render.fallbacks`).
+    #[must_use]
+    pub const fn fallbacks(&self) -> u64 {
+        self.fallbacks
     }
 
     /// Total blur-pyramid reallocations recorded for `key` (`render.liquid.pyramid_realloc`).
@@ -247,6 +259,56 @@ impl OuroPipeline {
         self.format
     }
 
+    /// Run frame-end maintenance at an explicit timestamp `now`:
+    /// 1. Clears the per-frame prepared ledger.
+    /// 2. Drops dead-`Weak` closed surfaces.
+    /// 3. Polls ready GPU timestamp readbacks non-blockingly.
+    /// 4. Evaluates `render.release_unused_after_s` / `render.keep_hidden_state` for every
+    ///    live surface, releasing inactive GPU look state and backdrop textures.
+    ///
+    /// Returns the number of closed surfaces removed.
+    pub fn trim_at(&mut self, now: Instant) -> usize {
+        gpu::clear_frame_prepared();
+        let closed = self.surfaces.trim();
+
+        let surfaces_ref = &self.surfaces;
+        let _ = self
+            .timing
+            .poll_completed(&self.gpu.device, false, |sample| {
+                if let Some(surface) = surfaces_ref.surface_handle(sample.surface_key) {
+                    surface.stats().record_gpu_ns(sample.gpu_ns);
+                }
+            });
+
+        let policy = self.lifecycle_policy;
+        let mut evicted = 0_u64;
+        self.surfaces.for_each_live_mut(|key, surface, state| {
+            let prewarmed_waiting = surface.prewarm_status() == PrewarmStatus::Ready
+                && !surface.backdrop().has_backdrop()
+                && surface.configured_look().is_gpu();
+            if state.lifecycle.evaluate_trim(
+                now,
+                policy,
+                state.has_gpu_state(),
+                surface.configured_look(),
+                surface.is_hidden(),
+                prewarmed_waiting,
+            ) {
+                state.release_all_gpu_state();
+                evicted = evicted.saturating_add(1);
+                debug!(
+                    surface.key = key,
+                    surface.role = ?surface.role(),
+                    look = surface.configured_look().as_str(),
+                    hidden = surface.is_hidden(),
+                    "released inactive GPU look state on trim"
+                );
+            }
+        });
+        self.look_evictions = self.look_evictions.saturating_add(evicted);
+        closed
+    }
+
     /// Apply a live-frame GPU error reported by [`gpu::FrameCheck::finish`] to `surface`,
     /// handling `R75-3` backdrop invalidation and `OutOfMemory` retry budgets (`render.retry.look_oom`).
     pub fn handle_frame_error(
@@ -257,6 +319,7 @@ impl OuroPipeline {
     ) {
         let now = Instant::now();
         let _ = gpu::take_surface_upload_invalidated(surface.key());
+        self.fallbacks = self.fallbacks.saturating_add(1);
         if let Some(state) = self.surfaces.get_mut(surface.key()) {
             state.handle_gpu_error(surface, err, uploaded_this_frame, now);
         } else if uploaded_this_frame {
@@ -338,6 +401,7 @@ impl OuroPipeline {
         match outcome {
             Ok(look) => {
                 state.look_state = Some(Mutex::new(look));
+                state.lifecycle.mark_active(effective_look);
                 state.frame_ready.store(false, Ordering::Release);
                 surface.complete_prewarm(Ok(()));
             }
@@ -365,8 +429,7 @@ impl Pipeline for OuroPipeline {
     }
 
     fn trim(&mut self) {
-        gpu::clear_frame_prepared();
-        let _ = self.surfaces.trim();
+        let _ = self.trim_at(Instant::now());
     }
 }
 
@@ -430,6 +493,7 @@ impl Primitive for GlassPrimitive {
         bounds: &Rectangle,
         viewport: &Viewport,
     ) {
+        let prep_start = Instant::now();
         let key = self.surface.key();
         let role = self.surface.role();
         let phys = viewport.physical_size();
@@ -454,6 +518,14 @@ impl Primitive for GlassPrimitive {
 
         let effective_look = self.surface.effective_look();
         if !effective_look.is_gpu() {
+            if state
+                .lifecycle
+                .last_active_look()
+                .is_some_and(LookId::is_gpu)
+            {
+                pipeline.look_switches = pipeline.look_switches.saturating_add(1);
+                state.lifecycle.mark_active(effective_look);
+            }
             return;
         }
 
@@ -478,121 +550,20 @@ impl Primitive for GlassPrimitive {
         }
 
         let armed = gpu::is_frame_check_armed();
-        let mut capture_uploaded = false;
-        match self.surface.backdrop().take_pending() {
-            Ok(Some((mut frame, generation))) => {
-                let force_full = state.uploaded_generation.is_none();
-                let upload_op = || {
-                    if !frame.src.is_empty() {
-                        let raw_size = (frame.src.w, frame.src.h);
-                        let raw_fmt = frame.format;
-                        let needs_realloc = force_full
-                            || state
-                                .raw
-                                .as_ref()
-                                .is_none_or(|r| r.size != raw_size || r.format != raw_fmt);
-                        if needs_realloc {
-                            let (tex, view) = create_raw_texture(device, raw_size, raw_fmt);
-                            state.normalise_bind_group =
-                                Some(pipeline.normalise.create_bind_group(
-                                    device,
-                                    &view,
-                                    &state.normalise_uniform_buf,
-                                ));
-                            state.raw = Some(RawBackdrop {
-                                texture: tex,
-                                view,
-                                size: raw_size,
-                                format: raw_fmt,
-                                transform: frame.transform,
-                                generation,
-                            });
-                        }
-                        if let Some(raw) = state.raw.as_mut() {
-                            raw.transform = frame.transform;
-                            raw.generation = generation;
-                            let bytes =
-                                upload_damage_rects(queue, &raw.texture, &mut frame, needs_realloc);
-                            debug!(
-                                surface.key = key,
-                                generation,
-                                bytes,
-                                damage_rects = frame.damage.as_slice().len(),
-                                full = needs_realloc,
-                                "uploaded backdrop capture to raw texture"
-                            );
-                            state.uploaded_generation = Some(generation);
-                            capture_uploaded = true;
-                        }
-                    }
-                    drop(frame);
-                };
-
-                if armed {
-                    upload_op();
-                } else if let Err(gpu_err) = gpu::scoped(device, upload_op) {
-                    state.handle_gpu_error(&self.surface, &gpu_err, true, now);
-                    return;
-                }
-            }
-            Ok(None) => {}
-            Err(err) => {
-                error!(
-                    surface.key = key,
-                    surface.role = ?role,
-                    look = effective_look.as_str(),
-                    error = %err,
-                    "backdrop slot mutex poisoned; falling back to solid"
-                );
-                self.surface.mark_look_failed();
-                return;
-            }
-        }
-
-        let Some(raw) = state.raw.as_ref() else {
+        let Some(capture_uploaded) = state.prepare_backdrop(
+            &self.surface,
+            &pipeline.normalise,
+            device,
+            queue,
+            target_size_px,
+            scale,
+            effective_look,
+            armed,
+            now,
+            &mut pipeline.fallbacks,
+        ) else {
             return;
         };
-
-        let current_tint = self.surface.base_tint();
-        let current_backdrop_size = state.backdrop.as_ref().map(|b| b.size);
-        if needs_renormalise(
-            capture_uploaded,
-            current_backdrop_size,
-            target_size_px,
-            state.last_base_tint,
-            current_tint,
-            state.last_scale,
-            scale,
-        ) {
-            let mut norm_op = || {
-                if current_backdrop_size != Some(target_size_px) {
-                    let (tex, view) = create_backdrop_texture(device, target_size_px);
-                    state.backdrop = Some(NormalisedBackdrop {
-                        _texture: tex,
-                        view,
-                        size: target_size_px,
-                    });
-                }
-                if state.normalise_bind_group.is_none() {
-                    state.normalise_bind_group = Some(pipeline.normalise.create_bind_group(
-                        device,
-                        &raw.view,
-                        &state.normalise_uniform_buf,
-                    ));
-                }
-                let uniforms = NormaliseUniforms::new(raw.transform, current_tint, scale);
-                queue.write_buffer(&state.normalise_uniform_buf, 0, &uniforms.to_bytes());
-                state.last_base_tint = current_tint;
-                state.last_scale = scale;
-                state.pending_normalise.store(true, Ordering::Release);
-            };
-            if armed {
-                norm_op();
-            } else if let Err(gpu_err) = gpu::scoped(device, norm_op) {
-                state.handle_gpu_error(&self.surface, &gpu_err, capture_uploaded, now);
-                return;
-            }
-        }
 
         let Some(backdrop) = state.backdrop.as_ref() else {
             return;
@@ -609,6 +580,7 @@ impl Primitive for GlassPrimitive {
                     "scene mutex poisoned in prepare; falling back to solid"
                 );
                 self.surface.mark_look_failed();
+                pipeline.fallbacks = pipeline.fallbacks.saturating_add(1);
                 return;
             }
         };
@@ -632,7 +604,16 @@ impl Primitive for GlassPrimitive {
                 &scene,
                 None,
             ) {
-                Ok(created) => state.look_state = Some(Mutex::new(created)),
+                Ok(created) => {
+                    if state
+                        .lifecycle
+                        .last_active_look()
+                        .is_some_and(|prev| prev != effective_look)
+                    {
+                        pipeline.look_switches = pipeline.look_switches.saturating_add(1);
+                    }
+                    state.look_state = Some(Mutex::new(created));
+                }
                 Err(err) => {
                     if err.kind() == RenderErrorKind::GpuOutOfMemory {
                         state.handle_gpu_error(
@@ -651,6 +632,7 @@ impl Primitive for GlassPrimitive {
                         );
                         self.surface.mark_look_failed();
                     }
+                    pipeline.fallbacks = pipeline.fallbacks.saturating_add(1);
                     return;
                 }
             }
@@ -685,6 +667,7 @@ impl Primitive for GlassPrimitive {
                             "GPU look prepare failed; falling back to solid"
                         );
                         self.surface.mark_look_failed();
+                        pipeline.fallbacks = pipeline.fallbacks.saturating_add(1);
                         return;
                     }
                 }
@@ -696,15 +679,24 @@ impl Primitive for GlassPrimitive {
                         "look state mutex poisoned in prepare; falling back to solid"
                     );
                     self.surface.mark_look_failed();
+                    pipeline.fallbacks = pipeline.fallbacks.saturating_add(1);
                     return;
                 }
             }
         }
 
+        state.lifecycle.mark_active(effective_look);
         state.frame_size_px = frame_size_px;
         state.frame_scale = scale;
         state.frame_ready.store(true, Ordering::Release);
         gpu::record_frame_prepared(&self.surface, capture_uploaded);
+        trace!(
+            surface.key = key,
+            span = "render.prepare",
+            prepare_us = prep_start.elapsed().as_micros(),
+            content_changed = frame_input.content_changed,
+            "prepared GPU look frame"
+        );
     }
 
     fn draw(&self, _pipeline: &Self::Pipeline, _render_pass: &mut wgpu::RenderPass<'_>) -> bool {
@@ -758,6 +750,8 @@ impl Primitive for GlassPrimitive {
             content_changed,
         };
 
+        let timing_slot = pipeline.timing.begin_frame(key, encoder);
+
         if let Some(mutex) = state.look_state.as_ref() {
             match mutex.lock() {
                 Ok(mut look) => {
@@ -775,6 +769,10 @@ impl Primitive for GlassPrimitive {
             }
         }
 
+        if let Some(slot) = timing_slot {
+            pipeline.timing.end_frame(slot, encoder);
+        }
+
         #[cfg(feature = "fault-injection")]
         if crate::fault::active_fault() == crate::config::DevFault::LookEncodeLive {
             crate::fault::inject_incompatible_encode_error(
@@ -788,5 +786,14 @@ impl Primitive for GlassPrimitive {
 
         let encode_ns = u64::try_from(start.elapsed().as_nanos()).unwrap_or(u64::MAX);
         self.surface.stats().record_frame(encode_ns, 0);
+        trace!(
+            surface.key = key,
+            span = "render.encode",
+            look = self.surface.effective_look().as_str(),
+            encode_us = encode_ns / 1_000,
+            gpu_us = self.surface.stats().last_gpu_ns() / 1_000,
+            content_changed,
+            "encoded GPU look frame"
+        );
     }
 }

@@ -22,12 +22,16 @@ pub mod error;
 pub mod looks;
 pub mod status;
 
+#[cfg(feature = "alloc-tests")]
+pub mod alloc_probe;
 #[cfg(feature = "gpu")]
 pub mod backdrop;
 #[cfg(feature = "fault-injection")]
 pub mod fault;
 #[cfg(feature = "gpu")]
 pub mod gpu;
+#[cfg(feature = "gpu")]
+pub mod lifecycle;
 #[cfg(feature = "gpu")]
 pub mod liquid;
 #[cfg(feature = "gpu")]
@@ -36,6 +40,8 @@ pub mod material;
 pub mod normalise;
 #[cfg(feature = "gpu")]
 pub mod pipeline;
+#[cfg(feature = "gpu")]
+mod pipeline_state;
 #[cfg(feature = "gpu")]
 pub mod recovery;
 #[cfg(feature = "gpu")]
@@ -48,6 +54,8 @@ pub mod solid;
 pub mod standalone;
 #[cfg(feature = "gpu")]
 pub mod surface;
+#[cfg(feature = "gpu")]
+pub mod timing;
 #[cfg(feature = "gpu")]
 pub mod validation;
 

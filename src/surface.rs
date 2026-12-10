@@ -126,8 +126,15 @@ impl SurfaceStats {
     /// Record timing for a completed frame.
     pub fn record_frame(&self, encode_ns: u64, gpu_ns: u64) {
         self.last_encode_ns.store(encode_ns, Ordering::Relaxed);
-        self.last_gpu_ns.store(gpu_ns, Ordering::Relaxed);
+        if gpu_ns > 0 {
+            self.last_gpu_ns.store(gpu_ns, Ordering::Relaxed);
+        }
         self.frames.fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// Record an asynchronous GPU timestamp readback duration in nanoseconds.
+    pub fn record_gpu_ns(&self, gpu_ns: u64) {
+        self.last_gpu_ns.store(gpu_ns, Ordering::Relaxed);
     }
 
     pub(crate) fn set_failed_look(&self, failed: bool) {
@@ -161,6 +168,7 @@ pub struct GlassSurface {
     prewarm_request: Mutex<Option<PrewarmRequest>>,
     prewarm_status: Mutex<PrewarmStatus>,
     safe_mode: AtomicBool,
+    hidden: AtomicBool,
     base_tint: Mutex<Option<BaseTint>>,
     stats: SurfaceStats,
 }
@@ -184,6 +192,7 @@ impl GlassSurface {
             prewarm_request: Mutex::new(None),
             prewarm_status: Mutex::new(PrewarmStatus::Pending),
             safe_mode: AtomicBool::new(false),
+            hidden: AtomicBool::new(false),
             base_tint: Mutex::new(None),
             stats: SurfaceStats::new(),
         })
@@ -379,6 +388,17 @@ impl GlassSurface {
             Ok(guard) => *guard,
             Err(poisoned) => *poisoned.into_inner(),
         }
+    }
+
+    /// Mark whether this surface is currently hidden (`render.keep_hidden_state`).
+    pub fn set_hidden(&self, hidden: bool) {
+        self.hidden.store(hidden, Ordering::Release);
+    }
+
+    /// `true` when this surface is currently marked hidden.
+    #[must_use]
+    pub fn is_hidden(&self) -> bool {
+        self.hidden.load(Ordering::Acquire)
     }
 
     /// Read-only access to the surface's lock-free [`SurfaceStats`].

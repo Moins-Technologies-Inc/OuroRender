@@ -116,6 +116,24 @@ impl<T> SurfaceRegistry<T> {
         self.entries.iter().map(|e| (e.key, &e.value))
     }
 
+    /// Upgrade and return the live [`SurfaceHandle`] for `key`, if still alive.
+    #[must_use]
+    pub fn surface_handle(&self, key: SurfaceKey) -> Option<SurfaceHandle> {
+        self.entries
+            .iter()
+            .find(|e| e.key == key)
+            .and_then(|e| e.surface.upgrade())
+    }
+
+    /// Visit every live `(SurfaceKey, SurfaceHandle, &mut T)` entry without heap allocation.
+    pub fn for_each_live_mut(&mut self, mut f: impl FnMut(SurfaceKey, &SurfaceHandle, &mut T)) {
+        for entry in &mut self.entries {
+            if let Some(handle) = entry.surface.upgrade() {
+                f(entry.key, &handle, &mut entry.value);
+            }
+        }
+    }
+
     /// Look up or insert state for `surface` without advancing or checking the epoch.
     pub fn get_or_insert(
         &mut self,
